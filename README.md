@@ -1,86 +1,45 @@
-# nano-vllm
+# nano-vllm：轻量级推理引擎与 PD 分离调度
 
-从零实现的精简版 LLM 推理引擎，复现 vLLM 的核心机制，单卡跑通 Qwen3-0.6B。
+参考 nano-vLLM 架构实现的推理实验项目。底层计算使用 PyTorch，支持分页 KV 管理、前缀缓存、Continuous Batching、张量并行，并扩展投机解码、SpecKV 风格压缩与八卡 4P4D 调度。
 
-> 本项目受 [GeeeekExplorer/nano-vllm](https://github.com/GeeeekExplorer/nano-vllm)
-> 启发并以其为骨架，聚焦把 **PagedAttention、Prefix Caching、连续批调度** 三大核心
-> 机制亲手实现并讲透。相比上游做了单卡化简化（用 PyTorch SDPA 替代 FlashAttention、
-> 去掉张量并行与 CUDA Graph），以便专注于内存管理与调度本身。
+## 代码结构
 
-## 核心机制
+- `nanovllm/engine/`：执行、调度和分页缓存管理。
+- `nanovllm/models/`、`nanovllm/layers/`：Qwen 模型、注意力、Gated DeltaNet、MoE 与独立算子。
+- `nanovllm/spec/`：独立 Draft / MTP 投机解码、拒绝采样与状态回滚。
+- `nanovllm/compression/`：前瞻引导评分、按层/按 KV Head 筛选、分页重打包及静态批量入口。
+- `nanovllm/pd/`：共享 Decode 池、KV 交接、资源预留、长度感知路由与队列调度。
+- `nanovllm/prediction/`：长度预测、特征池化及异步执行。
+- `benchmarks/`、`tests/`：运行入口与测试代码；不随本次更新提供实验结果、权重或数据集。
 
-- **PagedAttention 分页 KV 管理**：把 KV cache 切成固定大小的物理块，用
-  `block_table` 做"逻辑块 → 物理块"映射，按需分配 / 结束回收，消除显存碎片；
-  按显存预算自动测算可用 KV 块数。
-- **Prefix Caching 前缀复用**：用滚动哈希（串联前缀块 hash）索引相同内容的 KV 块，
-  新请求前缀命中时直接复用（引用计数 +1），跳过这部分 prefill 计算。
-- **连续批调度 + 抢占**：waiting / running 双队列，prefill / decode 两阶段组批；
-  KV 块不足时按 recompute 策略抢占队尾序列。支持变长序列（cu_seqlens）与 GQA。
-
-## 项目结构
-
-```
-nanovllm/
-  config.py              全局配置（模型 / 内存 / 调度参数）
-  sampling_params.py     采样参数
-  engine/
-    llm_engine.py        对外入口：tokenizer + 调度 + 调 ModelRunner
-    sequence.py          请求/序列状态机（token_ids / block_table）
-    block_manager.py     ★ PagedAttention + Prefix Caching
-    scheduler.py         ★ 连续批调度 + 抢占
-    model_runner.py      加载模型 / 分配 KV / 准备输入 / 前向 / 采样
-  layers/
-    attention.py         ★ SDPA + 分页 KV 读写（store / gather）
-    linear.py            合并投影（QKV / gate_up）
-    rotary_embedding.py  RoPE
-    layernorm.py         RMSNorm
-    activation.py        SwiGLU
-    embed_head.py        词嵌入 + 输出头
-  models/
-    qwen3.py             Qwen3 模型组装
-  utils/
-    context.py           前向上下文（slot_mapping / block_tables / cu_seqlens）
-    loader.py            safetensors 权重加载
-    memory.py            显存测量
-```
-
-## 运行
+## 安装与入口
 
 ```bash
-pip install -r requirements.txt
-
-# 跑生成示例（传模型目录，或用默认的 HF repo id）
-python example.py /path/to/Qwen3-0.6B
+python -m pip install -r requirements.txt
+python -m pip install pytest
+python benchmarks/bench_pd_4p4d.py --help
+python benchmarks/bench_speckv_ruler.py --help
 ```
 
-## Benchmark
+在仓库根目录运行。模型权重、Tokenizer、请求 JSONL 和可选预测头权重需自行准备，路径通过相应入口参数提供；`configs/` 中模型路径为占位示例。GPU 实验需要兼容的 NVIDIA CUDA/PyTorch 环境。Triton 仅为独立注意力算子的可选依赖。
 
-```bash
-export NANO_VLLM_MODEL=/path/to/Qwen3-0.6B
+## 4P4D
 
-python benchmark.py correctness          # 与 HuggingFace 逐 token 对齐验证
-python benchmark.py throughput           # 吞吐
-python benchmark_batching.py             # 逐条 vs 连续批
-python benchmark_prefix.py on            # 前缀缓存效果（on/off）
-python benchmark_prefix_correctness.py   # 前缀缓存正确性（off/on/cmp）
-```
+八个 TP=1 实例：两个短请求 P、两个长请求 P、四个同构共享 D。默认以 256 输入 Token 分池；短 P 使用 5 ms / 8 条请求 / 400 ms 到达等待触发，长 P 使用 2048 Token 分块。P/D 独立执行循环，完整 Prefill 后通过 NCCL 点对点通信交接 KV，D 导入确认后回收 P 页；未实现逐层计算与传输重叠。
 
-### 实验结果（RTX 4090 / Qwen3-0.6B / bf16）
+预测路由由 `--maps-head` 和 `--decode-placement predicted-best-fit` 开启，使用历史预测误差校准和有效空闲页账本；支持预测超时 RR、SJF 与等待升级 FIFO。实际物理准入仍按完整输出上限预留。默认路径不等于开启全部实验策略。
 
-| 实验 | 结果 |
-|---|---|
-| 正确性 | greedy 下与 HuggingFace 原生输出逐 token 对齐 |
-| 连续批 vs 逐条 | 吞吐 **17.3×** 提升（32.6 → 563.4 tokens/s，64 请求） |
-| 前缀缓存 | 8 个共享 768-token 前缀的请求命中并跳过 5376 个 prefill token，开/关缓存输出逐 token 一致 |
+## 实现边界
 
-详见 [`docs/benchmark-results.md`](docs/benchmark-results.md)。
+- 默认注意力使用 PyTorch SDPA；自定义 Triton 算子和 INT4/INT8 量化是独立模块。
+- SpecKV 是独立近似压缩路径，未与前缀缓存、通用连续批处理及 PD 全面组合。
+- 投机解码暂不支持 TP>1；MoE 未实现专家并行；Qwen3.5 仅适配语言塔。
+- PD 是研究原型，未实现完整在线故障恢复、迁移或生产 HTTP 服务。预测策略的实现不代表已取得通用性能提升。
 
-## 取舍
+## 参考
 
-- 只支持 Qwen3 单一架构、单卡单进程
-- 注意力用 torch SDPA，不接 FlashAttention
-- 不做张量并行 / CUDA Graph / 量化 / chunked prefill（留作扩展点）
+- [nano-vllm](https://github.com/GeeeekExplorer/nano-vllm)
+- [SpecKV 参考实现](https://github.com/furiosa-ai/draft-based-approx-llm)
+- [LAPS](https://github.com/Jianshu-She/LAPS)
 
-## License
-
-MIT，见 [LICENSE](LICENSE)。基于同为 MIT 协议的 nano-vllm。
+保留仓库原 LICENSE 与测试参考实现的独立 LICENSE。既有历史文件保留，本次更新不新增实验结果。

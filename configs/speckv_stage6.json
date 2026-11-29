@@ -1,0 +1,19 @@
+{
+  "target_model": "/path/to/models/Qwen3-8B",
+  "draft_model": "/path/to/models/Qwen3-0.6B",
+  "target_pool_gib": 48,
+  "draft_pool_pages": 144,
+  "block_size": 64,
+  "max_model_len": 16384,
+  "max_num_batched_tokens": 16384,
+  "output_tokens": 256,
+  "lookahead_tokens": 64,
+  "throughput_batch_size": 8,
+  "importance": {
+    "max_capacity_prompt": 1024,
+    "window_size": 32,
+    "kernel_size": 7,
+    "reduction_type": "max",
+    "pool_type": "max"
+  }
+}

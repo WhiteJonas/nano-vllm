@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import torch
 
+
 def get_gpu_memory_info(device: int = 0) -> tuple[int, int]:
     """返回 (free_bytes, total_bytes)。CPU 调试时此函数不会被调用。"""
     return torch.cuda.mem_get_info(device)
+
 
 def kv_cache_bytes_per_block(num_layers: int, block_size: int, num_kv_heads: int,
                              head_dim: int, dtype: torch.dtype) -> int:

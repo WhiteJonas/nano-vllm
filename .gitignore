@@ -16,9 +16,25 @@ env/
 # 模型权重 / 大文件（不入库）
 *.safetensors
 *.bin
-models/
+/models/
 *.pt
 
 # 临时输出
 /tmp/
 *.log
+
+# Local weights, data, and experiment outputs
+results/
+experiments/
+datasets/
+.cache/
+.venv/
+__pycache__/
+*.py[cod]
+*.safetensors
+*.pt
+*.pth
+*.log
+.env
+.env.*
+.DS_Store

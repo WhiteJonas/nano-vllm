@@ -1,5 +1,7 @@
 torch>=2.4.0
 transformers>=4.51.0
 safetensors>=0.4.0
+numpy
 xxhash
-
+# Optional: Triton for the standalone attention kernel; pytest for tests.
+# Qwen3.5 support requires a compatible newer Transformers version.

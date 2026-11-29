@@ -1,0 +1,33 @@
+{
+  "target_model": "/path/to/models/Qwen3-8B",
+  "draft_model": "/path/to/models/Qwen3-0.6B",
+  "runtime": {
+    "cuda_visible_devices": "0",
+    "device": "cuda",
+    "dtype": "bfloat16",
+    "tensor_parallel_size": 1,
+    "max_num_seqs": 1,
+    "block_size": 64,
+    "num_kvcache_blocks": 128,
+    "max_model_len": 8192,
+    "max_num_batched_tokens": 8192,
+    "enable_prefix_cache": false,
+    "with_mtp": false
+  },
+  "stage": "paged_compaction_and_decode",
+  "importance": {
+    "max_capacity_prompt": 1024,
+    "window_size": 32,
+    "kernel_size": 7,
+    "reduction_type": "max",
+    "pool_type": "max"
+  },
+  "input_report": "results/speckv-stage2-20261106/stage2_report.json",
+  "upstream_commit": "d70fabb6ea21acb5128998775cce4c7defb4b4dc",
+  "generation": {
+    "max_new_tokens": 256,
+    "temperature": 0.0,
+    "ignore_eos": false,
+    "reference_decode_steps": 66
+  }
+}
