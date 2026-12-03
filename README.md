@@ -27,7 +27,7 @@ python benchmarks/bench_speckv_ruler.py --help
 
 八个 TP=1 实例：两个短请求 P、两个长请求 P、四个同构共享 D。默认以 256 输入 Token 分池；短 P 使用 5 ms / 8 条请求 / 400 ms 到达等待触发，长 P 使用 2048 Token 分块。P/D 独立执行循环，完整 Prefill 后通过 NCCL 点对点通信交接 KV，D 导入确认后回收 P 页；未实现逐层计算与传输重叠。
 
-预测路由由 `--maps-head` 和 `--decode-placement predicted-best-fit` 开启，使用历史预测误差校准和有效空闲页账本；支持预测超时 RR、SJF 与等待升级 FIFO。实际物理准入仍按完整输出上限预留。默认路径不等于开启全部实验策略。
+预测路由由 `--maps-head` 和 `--decode-placement predicted-shortest-queue` 开启，使用历史预测误差校准和有效空闲页账本；支持预测超时 RR、SJF 与等待升级 FIFO。实际物理准入仍按完整输出上限预留。默认路径不等于开启全部实验策略。
 
 ## 实现边界
 
@@ -42,4 +42,6 @@ python benchmarks/bench_speckv_ruler.py --help
 - [SpecKV 参考实现](https://github.com/furiosa-ai/draft-based-approx-llm)
 - [LAPS](https://github.com/Jianshu-She/LAPS)
 
-保留仓库原 LICENSE 与测试参考实现的独立 LICENSE。既有历史文件保留，本次更新不新增实验结果。
+保留仓库原 LICENSE 与测试参考实现的独立 LICENSE。既有历史文件保留，实验结果单独存放于私有仓库，不随公开代码发布。
+
+当前预测路由先筛选有效空闲 KV 页足够的 D，再选等待请求数最少者；同长按 rank 决定。旧参数 predicted-best-fit 仅为兼容别名。详见 [路由说明](docs/pd_shortest_queue.md)。

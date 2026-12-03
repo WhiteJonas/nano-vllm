@@ -178,4 +178,3 @@ class Scheduler:
                 finished_seqs.append(seq)
 
         return finished_seqs
-

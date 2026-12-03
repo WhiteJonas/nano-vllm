@@ -33,7 +33,7 @@ def main(default_tp_size=4):
     parser.add_argument('--client-concurrency', type=int, default=0, help='Closed-loop outstanding requests; 0 replays arrivals')
     parser.add_argument('--decode-scheduling', choices=['fcfs', 'sjf-aging'])
     parser.add_argument('--decode-max-wait', type=float, default=1.0)
-    parser.add_argument('--decode-placement', choices=['load', 'predicted-best-fit', 'round-robin'], default='load')
+    parser.add_argument('--decode-placement', choices=['load', 'predicted-shortest-queue', 'predicted-best-fit', 'round-robin'], default='load')
     parser.add_argument('--verify-kv', action='store_true', help='Expensive transfer/import integrity checks for validation only')
     parser.add_argument('--maps-head', type=Path, help='Qwen2.5 EGTP model directory; enables completion-based UAC')
     parser.add_argument('--prediction-timeout', type=float, default=1.0, help='Seconds after P completes to await prediction')
@@ -77,6 +77,8 @@ def main(default_tp_size=4):
     parser.add_argument('--timeout', type=int, default=1800, help='Communication timeout seconds')
     parser.add_argument('--ignore-eos', action='store_true', help='Fixed-work throughput measurement')
     args = parser.parse_args()
+    if args.decode_placement == 'predicted-best-fit':
+        args.decode_placement = 'predicted-shortest-queue'
     if args.prefill_routing is None:
         args.prefill_routing = 'length-split' if args.tp_size == 1 else 'round-robin'
     if args.decode_routing is None:
@@ -87,13 +89,13 @@ def main(default_tp_size=4):
     if args.client_concurrency < 0 or (args.client_concurrency and (not shared_decode or args.mode != 'pd')):
         parser.error('Closed-loop requires shared TP=1 PD mode and positive concurrency')
     if args.decode_scheduling is None:
-        args.decode_scheduling = 'sjf-aging' if args.decode_placement == 'predicted-best-fit' else 'fcfs'
-    if args.decode_scheduling == 'sjf-aging' and args.decode_placement != 'predicted-best-fit':
-        parser.error('SJF requires predicted-best-fit routing')
+        args.decode_scheduling = 'sjf-aging' if args.decode_placement == 'predicted-shortest-queue' else 'fcfs'
+    if args.decode_scheduling == 'sjf-aging' and args.decode_placement != 'predicted-shortest-queue':
+        parser.error('SJF requires predicted-shortest-queue routing')
     if not math.isfinite(args.decode_max_wait) or args.decode_max_wait < 0:
         parser.error('Invalid Decode waiting threshold')
-    if args.decode_placement == 'predicted-best-fit' and not args.maps_head:
-        parser.error('predicted-best-fit requires --maps-head')
+    if args.decode_placement == 'predicted-shortest-queue' and not args.maps_head:
+        parser.error('predicted-shortest-queue requires --maps-head')
     if args.maps_head and (not shared_decode or args.mode != 'pd'):
         parser.error('--maps-head requires shared TP=1 PD')
     if not math.isfinite(args.prediction_timeout) or args.prediction_timeout < 0:
@@ -471,7 +473,7 @@ def main(default_tp_size=4):
                 message = dict(header, requests=[dict(id=c['id'], prompt_token_ids=c['prompt_token_ids'])
                                                   for c in chunk])
                 if shared_decode:
-                    if args.decode_placement in ('predicted-best-fit', 'round-robin'):
+                    if args.decode_placement in ('predicted-shortest-queue', 'round-robin'):
                         # Keep P batching; route each request independently after P.
                         transfers = []
                         for i, seq in enumerate(seqs):

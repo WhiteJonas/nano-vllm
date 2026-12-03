@@ -187,7 +187,3 @@ def verify_tokens(p_all: torch.Tensor, q_all: torch.Tensor, cand: torch.Tensor,
         "token 数对不上会导致 KV 槽位错位，症状是输出逐渐变乱。"
     )
     return tokens, num_accepts
-
-
-
-

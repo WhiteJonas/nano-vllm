@@ -6,14 +6,14 @@ class LocalQueueTests(unittest.TestCase):
         self.now=0.0
         self.b=DecodeBroker(256,8)
         self.b.clock=lambda:self.now
-        self.b.configure_placement('predicted-best-fit')
+        self.b.configure_placement('predicted-shortest-queue')
         self.b.configure_local_scheduling('sjf-aging',1.0)
-        for d,n in zip(range(4,8),(100,200,200,200)):self.b.take(d,n,8)
+        for d,n in zip(range(4,8),(100,0,0,0)):self.b.take(d,n,8)
         self.index=0
     def add(self,name,length,pages=10):
         t=self.b.submit(0,dict(index=self.index,case_ids=[name],predicted_kv_pages=[pages],length_calibration=[{'upper':length}]),pages)
         self.index+=1
-        self.b.take(5,200,8) # routes to D0 without D0 admission
+        self.b.take(5,0,8) # only D0 has capacity; isolate local ordering from routing
         return t
     def finish(self,t):
         self.b.imported(t,4);self.b.wait_imported(t,.1)

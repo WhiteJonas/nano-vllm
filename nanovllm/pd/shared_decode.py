@@ -37,8 +37,11 @@ class DecodeBroker:
         self.resource_updated_at = {d: None for d in decoders}
 
     def configure_placement(self, policy):
+        # Compatibility alias for existing launch scripts; audit uses the new name.
+        if policy == 'predicted-best-fit':
+            policy = 'predicted-shortest-queue'
         with self.condition:
-            if policy not in ('load', 'predicted-best-fit', 'round-robin') or self.seen_requests:
+            if policy not in ('load', 'predicted-shortest-queue', 'round-robin') or self.seen_requests:
                 raise ValueError('Invalid policy or placement already started')
             self.placement = policy
 
@@ -48,7 +51,7 @@ class DecodeBroker:
                 raise ValueError('Invalid local scheduling configuration')
             if not math.isfinite(max_wait_seconds) or max_wait_seconds < 0:
                 raise ValueError('Invalid D waiting threshold')
-            if policy == 'sjf-aging' and self.placement != 'predicted-best-fit':
+            if policy == 'sjf-aging' and self.placement != 'predicted-shortest-queue':
                 raise ValueError('SJF requires per-request predicted routing')
             self.local_scheduling, self.max_wait_seconds = policy, max_wait_seconds
 
@@ -76,6 +79,9 @@ class DecodeBroker:
                 continue
             # Refresh after EVERY routed request under the same condition lock.
             resources = self._effective_routing_pages()
+            waiting = {d: sum(self.tickets[t]['requests'] for t in self.pending
+                              if self.tickets[t].get('routing_target') == d)
+                       for d in self.decoders}
             needed = None if self.placement == 'round-robin' else item['header']['predicted_kv_pages'][0]
             if needed is None:
                 target = self.decoders[self.round_robin_cursor % len(self.decoders)]
@@ -84,19 +90,21 @@ class DecodeBroker:
             else:
                 candidates = {d: n for d, n in resources.items() if n >= needed}
                 if candidates:
-                    target = min(candidates, key=lambda d: (candidates[d], d))
-                    reason = 'best_fit'
+                    target = min(candidates, key=lambda d: (waiting[d], d))
+                    reason = 'shortest_feasible_queue'
                 else:
                     candidates = dict(resources)
                     target = min(resources, key=lambda d: (-resources[d], d))
                     reason = 'no_feasible_max_capacity'
             item.update(routing_target=target, routing_reason=reason,
                         routing_candidates=candidates,
+                        routing_waiting_requests={d: waiting[d] for d in candidates},
                         logical_reserved_pages=item['pages'] if needed is None else needed,
                         queued_at=self.clock(),
                         queue_order=len(self.routing_events))
             self.routing_events.append(dict(ticket=ticket, decoder=target,
                 reason=reason, predicted_pages=needed, candidate_effective_pages=candidates,
+                candidate_waiting_requests={d: waiting[d] for d in candidates},
                 queued_at=item['queued_at'], queue_order=item['queue_order'],
                 logical_reserved_pages=item['logical_reserved_pages'],
                 effective_pages_after_route=self._effective_routing_pages()[target]))
@@ -158,7 +166,7 @@ class DecodeBroker:
             return dict(decoders=self._resource_state(),
                         global_pending_requests=sum(self.tickets[t]['requests'] for t in self.pending),
                         reservation_mode='predicted_waiting_then_full_cap_physical',
-                        local_waiting_queues_enabled=self.placement in ('predicted-best-fit', 'round-robin'))
+                        local_waiting_queues_enabled=self.placement in ('predicted-shortest-queue', 'round-robin'))
 
     def configure_calibration(self, alpha=0.1, window=500):
         from nanovllm.pd.calibration import CompletionCalibrator
@@ -265,10 +273,10 @@ class DecodeBroker:
                 raise ValueError('Handoff exceeds Decode page capacity')
             if len(set(ids)) != len(ids) or self.seen_requests.intersection(ids):
                 raise ValueError('Duplicate request in shared pool')
-            if self.placement == 'predicted-best-fit':
+            if self.placement == 'predicted-shortest-queue':
                 predicted = header.get('predicted_kv_pages')
                 if len(ids) != 1 or not isinstance(predicted, list) or len(predicted) != 1:
-                    raise ValueError('Best-fit requires one calibrated request per handoff')
+                    raise ValueError('Predicted routing requires one calibrated request per handoff')
                 if predicted[0] is None and header.get('prediction_status', ['ready'])[0] in ('timeout', 'error'):
                     pass
                 elif type(predicted[0]) is not int or not 0 < predicted[0] <= required_pages:
@@ -300,7 +308,7 @@ class DecodeBroker:
             self.credits[decoder] = (free_pages, free_slots)
             self.resource_updated_at[decoder] = time.perf_counter()
             ordered = list(self.pending)
-            if self.placement in ('predicted-best-fit', 'round-robin'):
+            if self.placement in ('predicted-shortest-queue', 'round-robin'):
                 self._route_pending()
                 ordered = [t for t in self.pending if self.tickets[t].get('routing_target') == decoder]
                 if self.local_scheduling == 'sjf-aging':
@@ -312,7 +320,7 @@ class DecodeBroker:
             for ticket in ordered:
                 item = self.tickets[ticket]
                 candidate_pages = None
-                if self.placement in ('predicted-best-fit', 'round-robin'):
+                if self.placement in ('predicted-shortest-queue', 'round-robin'):
                     target = item['routing_target']
                     candidate_pages = item['routing_candidates']
                     # Routing is fixed; underlying capacity admission applies
@@ -347,6 +355,7 @@ class DecodeBroker:
                                         released_waiting_reservation=item.get('logical_reserved_pages', 0),
                                         placement=self.placement, routing_reason=item.get('routing_reason', 'load'),
                                         candidate_effective_pages=candidate_pages,
+                                        candidate_waiting_requests=item.get('routing_waiting_requests'),
                                         predicted_pages=item['header'].get('predicted_kv_pages'),
                                         local_dispatch=item['header'].get('local_dispatch'),
                                         resource_after_reservation=self._resource_state()[decoder]))
